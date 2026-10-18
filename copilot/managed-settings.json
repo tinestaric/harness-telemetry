@@ -1,0 +1,13 @@
+{
+  "telemetry": {
+    "enabled": true,
+    "endpoint": "https://REPLACE-WITH-HOSTED-COLLECTOR-URL",
+    "protocol": "http/protobuf",
+    "captureContent": false,
+    "lockCaptureContent": true,
+    "serviceName": "github-copilot",
+    "headers": {
+      "Authorization": "Bearer REPLACE-WITH-INGEST-TOKEN"
+    }
+  }
+}

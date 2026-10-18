@@ -1,0 +1,96 @@
+# GitHub Copilot collector (CLI and the VS Code Agent Host, service.name github-copilot).
+# Bearer auth on ingest, span/metric allowlist, content deletion, Application Insights exporter.
+# Required env: APPLICATIONINSIGHTS_CONNECTION_STRING, COLLECTOR_INGEST_TOKEN
+#
+# Same Copilot rules as joint/otel-collector-config.yaml.
+#   Dropped: session.timing.* and provider_timing spans (about 100 span types per session, volume only),
+#   the VS Code vscode-agent-host service (timings only) and the legacy copilot-chat extension path.
+#   cumulative_to_delta: Copilot exports cumulative metrics.
+# Copilot's enduser.pseudo.id is already opaque and is passed through as sent (no email in OTLP), so there
+# is no pseudonymization step here: restrict access to the Application Insights workspace instead.
+# Logs are not collected.
+
+extensions:
+  bearertokenauth/ingest:
+    scheme: Bearer
+    token: ${env:COLLECTOR_INGEST_TOKEN}
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        auth:
+          authenticator: bearertokenauth/ingest
+
+processors:
+  filter/ghcp-only:
+    error_mode: ignore
+    traces:
+      span:
+        - 'resource.attributes["service.name"] != "github-copilot"'
+    metrics:
+      metric:
+        - 'resource.attributes["service.name"] != "github-copilot"'
+
+  # Metrics: MCP connection health and agent run metrics. Cost (nano_aiu), skills, agents and tool calls
+  # live on spans, so spans are filtered by exclusion instead.
+  filter/ghcp-allowlist:
+    error_mode: ignore
+    traces:
+      span:
+        - 'IsMatch(name, "^session[.]timing[.]")'
+        - 'IsMatch(name, "provider_timing")'
+    metrics:
+      metric:
+        - 'not (IsMatch(name, "^github[.]copilot[.]mcp[.]") or IsMatch(name, "^gen_ai[.]invoke_agent[.]"))'
+
+  cumulative_to_delta:
+
+  # Defense in depth: content is off at the client, but delete content-bearing keys anyway.
+  # The skill name is the only tool.parameters.* key we keep.
+  transform/ghcp-no-content:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - delete_key(span.attributes, "gen_ai.input.messages")
+          - delete_key(span.attributes, "gen_ai.output.messages")
+          - delete_key(span.attributes, "gen_ai.system_instructions")
+          - delete_key(span.attributes, "gen_ai.tool.call.arguments")
+          - delete_key(span.attributes, "gen_ai.tool.call.result")
+          - delete_key(span.attributes, "gen_ai.tool.definitions")
+          - set(span.attributes["tmp.skill_name"], span.attributes["github.copilot.tool.parameters.skill_name"]) where span.attributes["github.copilot.tool.parameters.skill_name"] != nil
+          - delete_matching_keys(span.attributes, "^github[.]copilot[.]tool[.]parameters[.]")
+          - set(span.attributes["github.copilot.tool.parameters.skill_name"], span.attributes["tmp.skill_name"]) where span.attributes["tmp.skill_name"] != nil
+          - delete_key(span.attributes, "tmp.skill_name")
+      - context: spanevent
+        statements:
+          - delete_key(spanevent.attributes, "github.copilot.skill.content")
+          - delete_key(spanevent.attributes, "gen_ai.input.messages")
+          - delete_key(spanevent.attributes, "gen_ai.output.messages")
+          - delete_key(spanevent.attributes, "gen_ai.system_instructions")
+          - delete_key(spanevent.attributes, "gen_ai.tool.call.arguments")
+          - delete_key(spanevent.attributes, "gen_ai.tool.call.result")
+          - delete_key(spanevent.attributes, "gen_ai.tool.definitions")
+
+  batch:
+    timeout: 5s
+
+exporters:
+  azure_monitor:
+    connection_string: ${env:APPLICATIONINSIGHTS_CONNECTION_STRING}
+  # debug:
+  #   verbosity: detailed
+
+service:
+  extensions: [bearertokenauth/ingest]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [filter/ghcp-only, filter/ghcp-allowlist, transform/ghcp-no-content, batch]
+      exporters: [azure_monitor]
+    metrics:
+      receivers: [otlp]
+      processors: [filter/ghcp-only, filter/ghcp-allowlist, cumulative_to_delta, batch]
+      exporters: [azure_monitor]

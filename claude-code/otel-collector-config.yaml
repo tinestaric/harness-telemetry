@@ -1,0 +1,120 @@
+# Claude Code collector: Claude Code only, allowlisted signals, pseudonymized users, authenticated ingest.
+# Required env: APPLICATIONINSIGHTS_CONNECTION_STRING, COLLECTOR_INGEST_TOKEN, PSEUDONYM_SALT
+# PSEUDONYM_SALT stays on the collector only (never in managed settings). Rotating it breaks
+# continuity of the pseudonymous ids.
+
+extensions:
+  # Clients send "Authorization: Bearer <token>" (see managed-settings.json). First line of
+  # defence only: the token is visible to every client that receives the managed settings.
+  bearertokenauth/ingest:
+    scheme: Bearer
+    token: ${env:COLLECTOR_INGEST_TOKEN}
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        auth:
+          authenticator: bearertokenauth/ingest
+      grpc:
+        endpoint: 0.0.0.0:4317
+        auth:
+          authenticator: bearertokenauth/ingest
+
+processors:
+  # Drop anything that is not Claude Code.
+  filter/cc-only:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'resource.attributes["service.name"] != "claude-code"'
+    logs:
+      log_record:
+        - 'resource.attributes["service.name"] != "claude-code"'
+
+  # Allowlist: only what the agreed questions need (skills, subagents, plugins, MCP/tool usage,
+  # hooks registered/finished, cost per repo). hook_execution_start (redundant) and hook_prompt
+  # (can carry prompt text) stay out. Everything else is dropped before it reaches App Insights.
+  filter/allowlist:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'not (name == "claude_code.cost.usage" or name == "claude_code.session.count")'
+    logs:
+      log_record:
+        - >-
+          not (attributes["event.name"] == "skill_activated"
+          or attributes["event.name"] == "subagent_completed"
+          or attributes["event.name"] == "plugin_loaded"
+          or attributes["event.name"] == "plugin_installed"
+          or attributes["event.name"] == "mcp_server_connection"
+          or attributes["event.name"] == "hook_registered"
+          or attributes["event.name"] == "hook_execution_complete"
+          or attributes["event.name"] == "tool_result")
+
+  # Salted SHA-256, truncated. Same person -> same id, so "8 of 10 use the plugin" still works;
+  # nobody can read an email back out of App Insights. Originals are removed.
+  transform/pseudonymize:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(log.attributes["user.pseudo_id"], Substring(SHA256(Concat(["${env:PSEUDONYM_SALT}", log.attributes["user.email"]], ":")), 0, 16)) where log.attributes["user.email"] != nil
+          - set(log.attributes["user.pseudo_id"], Substring(SHA256(Concat(["${env:PSEUDONYM_SALT}", log.attributes["user.account_uuid"]], ":")), 0, 16)) where log.attributes["user.pseudo_id"] == nil and log.attributes["user.account_uuid"] != nil
+          - delete_key(log.attributes, "user.email")
+          - delete_key(log.attributes, "user.id")
+          - delete_key(log.attributes, "user.account_uuid")
+          - delete_key(log.attributes, "user.account_id")
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(datapoint.attributes["user.pseudo_id"], Substring(SHA256(Concat(["${env:PSEUDONYM_SALT}", datapoint.attributes["user.email"]], ":")), 0, 16)) where datapoint.attributes["user.email"] != nil
+          - set(datapoint.attributes["user.pseudo_id"], Substring(SHA256(Concat(["${env:PSEUDONYM_SALT}", datapoint.attributes["user.account_uuid"]], ":")), 0, 16)) where datapoint.attributes["user.pseudo_id"] == nil and datapoint.attributes["user.account_uuid"] != nil
+          - delete_key(datapoint.attributes, "user.email")
+          - delete_key(datapoint.attributes, "user.id")
+          - delete_key(datapoint.attributes, "user.account_uuid")
+          - delete_key(datapoint.attributes, "user.account_id")
+
+  # With OTEL_LOG_TOOL_DETAILS=1 the MCP server and tool names only exist inside the
+  # tool_parameters JSON (next to tool_input, which holds the real query text). Lift the two
+  # names into their own attributes first; attributes/no-content then deletes the rest.
+  transform/mcp-names:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(log.attributes["mcp.server"], ParseJSON(log.attributes["tool_parameters"])["mcp_server_name"]) where log.attributes["tool_name"] == "mcp_tool" and log.attributes["tool_parameters"] != nil
+          - set(log.attributes["mcp.tool"], ParseJSON(log.attributes["tool_parameters"])["mcp_tool_name"]) where log.attributes["tool_name"] == "mcp_tool" and log.attributes["tool_parameters"] != nil
+
+  # Defense in depth: content-bearing attributes, even if a client re-enables logging.
+  attributes/no-content:
+    actions:
+      - { key: prompt, action: delete }
+      - { key: prompt_text, action: delete }
+      - { key: user_prompt, action: delete }
+      - { key: response, action: delete }
+      - { key: tool_input, action: delete }
+      - { key: tool_parameters, action: delete }
+
+  batch:
+    timeout: 5s
+
+exporters:
+  azure_monitor:
+    connection_string: ${env:APPLICATIONINSIGHTS_CONNECTION_STRING}
+  # Uncomment to inspect what is actually forwarded (local testing only).
+  # debug:
+  #   verbosity: detailed
+
+service:
+  extensions: [bearertokenauth/ingest]
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [filter/cc-only, filter/allowlist, transform/pseudonymize, transform/mcp-names, attributes/no-content, batch]
+      exporters: [azure_monitor]
+    logs:
+      receivers: [otlp]
+      processors: [filter/cc-only, filter/allowlist, transform/pseudonymize, transform/mcp-names, attributes/no-content, batch]
+      exporters: [azure_monitor]

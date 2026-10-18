@@ -1,0 +1,187 @@
+# Joint collector: Claude Code + GitHub Copilot (CLI and VS Code) on one OTLP endpoint.
+# Two pipeline sets split by service.name. Both: bearer auth, allowlist, salted-hash user id, content deletion.
+# Required env: APPLICATIONINSIGHTS_CONNECTION_STRING, COLLECTOR_INGEST_TOKEN, PSEUDONYM_SALT
+# PSEUDONYM_SALT stays on the collector only. Rotating it breaks id continuity.
+#
+# Claude Code (service.name claude-code): logs + metrics. Same rules as claude-code/otel-collector-config.yaml.
+# Copilot (github-copilot, copilot-chat): traces + metrics + logs.
+#   Dropped: vscode-agent-host (timings only), session.timing.* / provider_timing spans (volume).
+#   cumulative_to_delta: Copilot exports cumulative metrics, CC is forced to delta client-side.
+# Copilot enduser.pseudo.id is already opaque and is passed through as is (no email in OTLP). CC user.pseudo_id
+# and Copilot enduser.pseudo.id are different ids for the same person; they cannot be joined.
+# Copilot logs are not collected: they only come from the legacy copilot-chat extension and carry content.
+
+extensions:
+  bearertokenauth/ingest:
+    scheme: Bearer
+    token: ${env:COLLECTOR_INGEST_TOKEN}
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        auth:
+          authenticator: bearertokenauth/ingest
+
+processors:
+  # ---- source split ------------------------------------------------------------------------
+  filter/cc-only:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'resource.attributes["service.name"] != "claude-code"'
+    logs:
+      log_record:
+        - 'resource.attributes["service.name"] != "claude-code"'
+
+  filter/ghcp-only:
+    error_mode: ignore
+    traces:
+      span:
+        - 'resource.attributes["service.name"] != "github-copilot" and resource.attributes["service.name"] != "copilot-chat"'
+    metrics:
+      metric:
+        - 'resource.attributes["service.name"] != "github-copilot" and resource.attributes["service.name"] != "copilot-chat"'
+    logs:
+      log_record:
+        - 'resource.attributes["service.name"] != "github-copilot" and resource.attributes["service.name"] != "copilot-chat"'
+
+  # ---- Claude Code allowlist ---------------------------------------------------------------
+  filter/cc-allowlist:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'not (name == "claude_code.cost.usage" or name == "claude_code.session.count")'
+    logs:
+      log_record:
+        - >-
+          not (attributes["event.name"] == "skill_activated"
+          or attributes["event.name"] == "subagent_completed"
+          or attributes["event.name"] == "plugin_loaded"
+          or attributes["event.name"] == "plugin_installed"
+          or attributes["event.name"] == "mcp_server_connection"
+          or attributes["event.name"] == "hook_registered"
+          or attributes["event.name"] == "hook_execution_complete"
+          or attributes["event.name"] == "tool_result")
+
+  # ---- Copilot allowlist -------------------------------------------------------------------
+  # Metrics: MCP connection health and agent run metrics. Cost (nano_aiu), skills, agents, hooks and MCP
+  # lifecycle live on spans / span events, so spans are filtered by exclusion instead.
+  filter/ghcp-allowlist:
+    error_mode: ignore
+    traces:
+      span:
+        - 'IsMatch(name, "^session[.]timing[.]")'
+        - 'IsMatch(name, "provider_timing")'
+    metrics:
+      metric:
+        - 'not (IsMatch(name, "^github[.]copilot[.]mcp[.]") or IsMatch(name, "^gen_ai[.]invoke_agent[.]"))'
+
+  cumulative_to_delta:
+
+  # ---- pseudonymization --------------------------------------------------------------------
+  transform/cc-pseudonymize:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(log.attributes["user.pseudo_id"], Substring(SHA256(Concat(["${env:PSEUDONYM_SALT}", log.attributes["user.email"]], ":")), 0, 16)) where log.attributes["user.email"] != nil
+          - set(log.attributes["user.pseudo_id"], Substring(SHA256(Concat(["${env:PSEUDONYM_SALT}", log.attributes["user.account_uuid"]], ":")), 0, 16)) where log.attributes["user.pseudo_id"] == nil and log.attributes["user.account_uuid"] != nil
+          - delete_key(log.attributes, "user.email")
+          - delete_key(log.attributes, "user.id")
+          - delete_key(log.attributes, "user.account_uuid")
+          - delete_key(log.attributes, "user.account_id")
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(datapoint.attributes["user.pseudo_id"], Substring(SHA256(Concat(["${env:PSEUDONYM_SALT}", datapoint.attributes["user.email"]], ":")), 0, 16)) where datapoint.attributes["user.email"] != nil
+          - set(datapoint.attributes["user.pseudo_id"], Substring(SHA256(Concat(["${env:PSEUDONYM_SALT}", datapoint.attributes["user.account_uuid"]], ":")), 0, 16)) where datapoint.attributes["user.pseudo_id"] == nil and datapoint.attributes["user.account_uuid"] != nil
+          - delete_key(datapoint.attributes, "user.email")
+          - delete_key(datapoint.attributes, "user.id")
+          - delete_key(datapoint.attributes, "user.account_uuid")
+          - delete_key(datapoint.attributes, "user.account_id")
+
+  # ---- content removal ---------------------------------------------------------------------
+  # CC: OTEL_LOG_TOOL_DETAILS=1 puts MCP names inside tool_parameters next to tool_input (query text).
+  # Lift the names out first, then delete the rest.
+  transform/cc-mcp-names:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(log.attributes["mcp.server"], ParseJSON(log.attributes["tool_parameters"])["mcp_server_name"]) where log.attributes["tool_name"] == "mcp_tool" and log.attributes["tool_parameters"] != nil
+          - set(log.attributes["mcp.tool"], ParseJSON(log.attributes["tool_parameters"])["mcp_tool_name"]) where log.attributes["tool_name"] == "mcp_tool" and log.attributes["tool_parameters"] != nil
+
+  attributes/cc-no-content:
+    actions:
+      - { key: prompt, action: delete }
+      - { key: prompt_text, action: delete }
+      - { key: user_prompt, action: delete }
+      - { key: response, action: delete }
+      - { key: tool_input, action: delete }
+      - { key: tool_parameters, action: delete }
+
+  # Copilot: GenAI content keys, legacy extension leaks, CLI tool arguments (skill_name is kept).
+  transform/ghcp-no-content:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - delete_key(span.attributes, "gen_ai.input.messages")
+          - delete_key(span.attributes, "gen_ai.output.messages")
+          - delete_key(span.attributes, "gen_ai.system_instructions")
+          - delete_key(span.attributes, "gen_ai.tool.call.arguments")
+          - delete_key(span.attributes, "gen_ai.tool.call.result")
+          - delete_key(span.attributes, "gen_ai.tool.definitions")
+          - delete_key(span.attributes, "copilot_chat.user_request")
+          - delete_key(span.attributes, "copilot_chat.reasoning_content")
+          - delete_key(span.attributes, "copilot_chat.hook_input")
+          - delete_key(span.attributes, "copilot_chat.hook_command")
+          - set(span.attributes["tmp.skill_name"], span.attributes["github.copilot.tool.parameters.skill_name"]) where span.attributes["github.copilot.tool.parameters.skill_name"] != nil
+          - delete_matching_keys(span.attributes, "^github[.]copilot[.]tool[.]parameters[.]")
+          - set(span.attributes["github.copilot.tool.parameters.skill_name"], span.attributes["tmp.skill_name"]) where span.attributes["tmp.skill_name"] != nil
+          - delete_key(span.attributes, "tmp.skill_name")
+      - context: spanevent
+        statements:
+          - delete_key(spanevent.attributes, "github.copilot.skill.content")
+          - delete_key(spanevent.attributes, "gen_ai.input.messages")
+          - delete_key(spanevent.attributes, "gen_ai.output.messages")
+          - delete_key(spanevent.attributes, "gen_ai.system_instructions")
+          - delete_key(spanevent.attributes, "gen_ai.tool.call.arguments")
+          - delete_key(spanevent.attributes, "gen_ai.tool.call.result")
+          - delete_key(spanevent.attributes, "gen_ai.tool.definitions")
+          - delete_key(spanevent.attributes, "copilot_chat.user_request")
+          - delete_key(spanevent.attributes, "copilot_chat.reasoning_content")
+          - delete_key(spanevent.attributes, "copilot_chat.hook_input")
+          - delete_key(spanevent.attributes, "copilot_chat.hook_command")
+
+  batch:
+    timeout: 5s
+
+exporters:
+  azure_monitor:
+    connection_string: ${env:APPLICATIONINSIGHTS_CONNECTION_STRING}
+  # debug:
+  #   verbosity: detailed
+
+service:
+  extensions: [bearertokenauth/ingest]
+  pipelines:
+    metrics/cc:
+      receivers: [otlp]
+      processors: [filter/cc-only, filter/cc-allowlist, transform/cc-pseudonymize, attributes/cc-no-content, batch]
+      exporters: [azure_monitor]
+    logs/cc:
+      receivers: [otlp]
+      processors: [filter/cc-only, filter/cc-allowlist, transform/cc-pseudonymize, transform/cc-mcp-names, attributes/cc-no-content, batch]
+      exporters: [azure_monitor]
+
+    traces/ghcp:
+      receivers: [otlp]
+      processors: [filter/ghcp-only, filter/ghcp-allowlist, transform/ghcp-no-content, batch]
+      exporters: [azure_monitor]
+    metrics/ghcp:
+      receivers: [otlp]
+      processors: [filter/ghcp-only, filter/ghcp-allowlist, cumulative_to_delta, batch]
+      exporters: [azure_monitor]

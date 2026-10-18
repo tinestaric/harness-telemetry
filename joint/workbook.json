@@ -1,0 +1,441 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "name": "intro",
+      "content": {
+        "json": "# AI coding telemetry (Claude Code + Copilot)\n- Matches joint/otel-collector-config.yaml. Claude Code: same allowlist as claude-code/. Copilot: spans plus github.copilot.mcp.* and gen_ai.invoke_agent.* metrics only, so metric-based panels (lines of code, tool.call.count) are left out and everything else reads spans.\n- Claude Code ids are salted hashes (user.pseudo_id), Copilot ids are the client's own enduser.pseudo.id. They cannot be joined; never add the two user counts.\n\nUSD figures are estimates. Department = repository, via dashboards/repo-department.csv."
+      }
+    },
+    {
+      "type": 9,
+      "name": "parameters - time",
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "style": "pills",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "parameters": [
+          {
+            "id": "a9123224-2715-15dd-9d2f-123f22c2488b",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "value": {
+              "durationMs": 86400000
+            },
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 3600000
+                },
+                {
+                  "durationMs": 14400000
+                },
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 259200000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 2592000000
+                }
+              ],
+              "allowCustom": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": 1,
+      "name": "row 1",
+      "content": {
+        "json": "## Claude Code"
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 2",
+      "content": {
+        "json": "### Active users (pseudonymous)\n\nDistinct user.pseudo_id with a session in the period."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 2",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "customMetrics\n| where true and name == \"claude_code.session.count\"\n| summarize users = dcount(tostring(customDimensions[\"user.pseudo_id\"]))",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 3",
+      "content": {
+        "json": "### Plugins: loaded vs used\n\nPlugins at the top are loaded in many sessions but their skills are barely used. Only skill use is counted, not agent use."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 3",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let loaded = traces\n| where true and message == \"claude_code.plugin_loaded\"\n| summarize loaded_users = dcount(tostring(customDimensions[\"user.pseudo_id\"])), loaded_sessions = dcount(tostring(customDimensions[\"session.id\"])) by plugin = tostring(customDimensions[\"plugin.name\"]);\nlet used = traces\n| where true and message == \"claude_code.skill_activated\" and tostring(customDimensions[\"skill.source\"]) == \"plugin\"\n| summarize skill_uses = count(), active_users = dcount(tostring(customDimensions[\"user.pseudo_id\"])) by plugin = tostring(customDimensions[\"plugin.name\"]);\nloaded\n| join kind=leftouter used on plugin\n| project plugin, loaded_users, loaded_sessions, skill_uses = coalesce(skill_uses, 0), active_users = coalesce(active_users, 0)\n| order by skill_uses asc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 4",
+      "content": {
+        "json": "### Skill usage\n\nNames are only real with OTEL_LOG_TOOL_DETAILS=1; otherwise third-party skills show as custom_skill."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 4",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "traces\n| where true and message == \"claude_code.skill_activated\"\n| summarize uses = count(), users = dcount(tostring(customDimensions[\"user.pseudo_id\"])), repos = dcount(tostring(customDimensions[\"vcs.repository.url.full\"])), last_used = max(timestamp) by skill = tostring(customDimensions[\"skill.name\"]), src = tostring(customDimensions[\"skill.source\"]), plugin = tostring(customDimensions[\"plugin.name\"])\n| order by uses desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 5",
+      "content": {
+        "json": "### Agent usage and efficiency"
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 5",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "traces\n| where true and message == \"claude_code.subagent_completed\"\n| summarize runs = count(), users = dcount(tostring(customDimensions[\"user.pseudo_id\"])), avg_tokens = round(avg(toreal(customDimensions[\"total_tokens\"])), 0), avg_tool_uses = round(avg(toreal(customDimensions[\"total_tool_uses\"])), 1), avg_sec = round(avg(toreal(customDimensions[\"duration_ms\"])) / 1000, 1) by agent = tostring(customDimensions[\"agent_type\"]), src = tostring(customDimensions[\"agent.source\"])\n| order by runs desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 6",
+      "content": {
+        "json": "### MCP server connections\n\nFailed connections are invisible to users otherwise."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 6",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "traces\n| where true and message == \"claude_code.mcp_server_connection\"\n| summarize attempts = count(), failed = countif(tostring(customDimensions[\"status\"]) == \"failed\") by server = tostring(customDimensions[\"server_name\"]), plugin = tostring(customDimensions[\"plugin.name\"])\n| extend failed_pct = round(100.0 * failed / attempts, 1)\n| order by failed desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 7",
+      "content": {
+        "json": "### MCP tool usage\n\nmcp.server / mcp.tool are lifted out of tool_parameters by the collector before the content is deleted."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 7",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "traces\n| where true and message == \"claude_code.tool_result\" and tostring(customDimensions[\"tool_name\"]) == \"mcp_tool\"\n| summarize calls = count(), failures = countif(tostring(customDimensions[\"success\"]) == \"false\"), users = dcount(tostring(customDimensions[\"user.pseudo_id\"])) by server = tostring(customDimensions[\"mcp.server\"]), mcp_tool = tostring(customDimensions[\"mcp.tool\"])\n| order by calls desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 8",
+      "content": {
+        "json": "### Tool results: volume, failures, duration"
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 8",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "traces\n| where true and message == \"claude_code.tool_result\"\n| summarize runs = count(), failures = countif(tostring(customDimensions[\"success\"]) == \"false\"), avg_ms = round(avg(toreal(customDimensions[\"duration_ms\"])), 0) by tool = tostring(customDimensions[\"tool_name\"])\n| extend fail_pct = round(100.0 * failures / runs, 1)\n| order by runs desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 9",
+      "content": {
+        "json": "### Cost by repository (USD, estimate)\n\nRepo key is normalized to project/repo (lower-case, URL-decoded) so it matches Copilot's form."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 9",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let NormRepo = (r:string) {\n    let s = replace_string(trim_end(@\"\\.git\", tolower(url_decode(r))), \"/_git/\", \"/\");\n    let p = split(s, \"/\");\n    iff(array_length(p) < 2, s, strcat(tostring(p[array_length(p) - 2]), \"/\", tostring(p[array_length(p) - 1])))\n};\nlet DeptMap = datatable(key:string, dname:string) [\"project alpha\", \"Delivery (example)\", \"project bravo\", \"Delivery (example)\", \"internal tools\", \"R&D (example)\", \"support portal\", \"Support (example)\", \"research lab\", \"R&D (example)\", \"example-org/plugin-samples\", \"R&D (example)\"];\ncustomMetrics\n| where true and name == \"claude_code.cost.usage\"\n| summarize cost_usd = sum(value) by repo = tostring(customDimensions[\"vcs.repository.url.full\"])\n| extend repo_n = NormRepo(repo)\n| extend proj = tostring(split(repo_n, \"/\")[0])\n| lookup kind=leftouter (DeptMap | project repo_n = key, dept_repo = dname) on repo_n\n| lookup kind=leftouter (DeptMap | project proj = key, dept_proj = dname) on proj\n| extend department = case(isempty(repo_n), \"(no repo reported)\", isnotempty(dept_repo), dept_repo, isnotempty(dept_proj), dept_proj, \"(unmapped)\")\n| project-away proj, dept_repo, dept_proj\n| summarize cost_usd = round(sum(cost_usd), 2) by repo_n, department\n| order by cost_usd desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "row 10",
+      "content": {
+        "json": "## GitHub Copilot"
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 11",
+      "content": {
+        "json": "### Active users (pseudonymous)\n\nDistinct enduser.pseudo.id on invoke_agent spans. Same id on CLI and VS Code; not comparable with Claude Code ids."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 11",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "dependencies\n| where true and cloud_RoleName == \"github-copilot\" and name startswith \"invoke_agent\"\n| summarize users = dcount(tostring(customDimensions[\"enduser.pseudo.id\"]))",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 12",
+      "content": {
+        "json": "### Skill usage\n\nThe skill span has no user id, so users come from the conversation's invoke_agent span. The plugin name is not on any signal."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 12",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let people = dependencies\n| where true and cloud_RoleName == \"github-copilot\" and name startswith \"invoke_agent\"\n| summarize person = any(tostring(customDimensions[\"enduser.pseudo.id\"])) by conversation = tostring(customDimensions[\"gen_ai.conversation.id\"]);\ndependencies\n| where true and cloud_RoleName == \"github-copilot\" and name startswith \"execute_tool skill\"\n| extend conversation = tostring(customDimensions[\"gen_ai.conversation.id\"]), skill = tostring(coalesce(customDimensions[\"gen_ai.skill.name\"], customDimensions[\"github.copilot.tool.parameters.skill_name\"]))\n| join kind=leftouter people on conversation\n| summarize uses = count(), users = dcount(person) by skill\n| order by uses desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 13",
+      "content": {
+        "json": "### Agent usage and efficiency\n\nThe CLI names plugin agents '<plugin>:<agent>', VS Code uses the bare name; agent_short strips the prefix."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 13",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "dependencies\n| where true and cloud_RoleName == \"github-copilot\" and name startswith \"invoke_agent\"\n| extend agent = tostring(customDimensions[\"gen_ai.agent.name\"])\n| summarize runs = count(), users = dcount(tostring(customDimensions[\"enduser.pseudo.id\"])), avg_tokens = round(avg(toreal(customDimensions[\"gen_ai.usage.input_tokens\"])) + avg(toreal(customDimensions[\"gen_ai.usage.output_tokens\"])), 0), avg_sec = round(avg(duration) / 1000, 1), credits = round(sum(toreal(customDimensions[\"github.copilot.nano_aiu\"]) / 1000000000), 2) by agent_short = iff(agent == \"\", \"(main session)\", tostring(split(agent, \":\")[-1])), agent_type = tostring(customDimensions[\"github.copilot.agent.type\"])\n| order by runs desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 14",
+      "content": {
+        "json": "### Tool calls: volume, errors, duration\n\nTool names only; arguments are deleted in the collector."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 14",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "dependencies\n| where true and cloud_RoleName == \"github-copilot\" and name startswith \"execute_tool\"\n| summarize calls = count(), errors = countif(isnotempty(tostring(customDimensions[\"error.type\"]))), avg_ms = round(avg(duration), 0) by tool = tostring(customDimensions[\"gen_ai.tool.name\"])\n| extend error_pct = round(100.0 * errors / calls, 1)\n| order by calls desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 15",
+      "content": {
+        "json": "### MCP server connections\n\nAggregate by outcome only; per-server detail is hashed and not shown."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 15",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "customMetrics\n| where true and name == \"github.copilot.mcp.server.connection.count\"\n| summarize attempts = sum(value) by outcome = tostring(customDimensions[\"outcome\"])\n| order by attempts desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 16",
+      "content": {
+        "json": "### AI credits by repository"
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 16",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let NormRepo = (r:string) {\n    let s = replace_string(trim_end(@\"\\.git\", tolower(url_decode(r))), \"/_git/\", \"/\");\n    let p = split(s, \"/\");\n    iff(array_length(p) < 2, s, strcat(tostring(p[array_length(p) - 2]), \"/\", tostring(p[array_length(p) - 1])))\n};\nlet DeptMap = datatable(key:string, dname:string) [\"project alpha\", \"Delivery (example)\", \"project bravo\", \"Delivery (example)\", \"internal tools\", \"R&D (example)\", \"support portal\", \"Support (example)\", \"research lab\", \"R&D (example)\", \"example-org/plugin-samples\", \"R&D (example)\"];\ndependencies\n| where true and cloud_RoleName == \"github-copilot\" and name startswith \"invoke_agent\"\n| summarize credits = sum(toreal(customDimensions[\"github.copilot.nano_aiu\"]) / 1000000000) by repo = tostring(customDimensions[\"github.copilot.git.repository\"])\n| extend repo_n = NormRepo(repo)\n| extend proj = tostring(split(repo_n, \"/\")[0])\n| lookup kind=leftouter (DeptMap | project repo_n = key, dept_repo = dname) on repo_n\n| lookup kind=leftouter (DeptMap | project proj = key, dept_proj = dname) on proj\n| extend department = case(isempty(repo_n), \"(no repo reported)\", isnotempty(dept_repo), dept_repo, isnotempty(dept_proj), dept_proj, \"(unmapped)\")\n| project-away proj, dept_repo, dept_proj\n| summarize credits = round(sum(credits), 2) by repo_n, department\n| order by credits desc",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "row 17",
+      "content": {
+        "json": "## Both tools: privacy check"
+      }
+    },
+    {
+      "type": 1,
+      "name": "text 18",
+      "content": {
+        "json": "### Privacy check: content or identity rows (must be 0)\n\nCovers the Claude Code and Copilot content keys plus raw identity keys."
+      }
+    },
+    {
+      "type": 3,
+      "name": "query 18",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "union traces, customMetrics, dependencies\n| where true\n| where isnotempty(tostring(customDimensions[\"prompt\"]))\n   or isnotempty(tostring(customDimensions[\"prompt_text\"]))\n   or isnotempty(tostring(customDimensions[\"user_prompt\"]))\n   or isnotempty(tostring(customDimensions[\"response\"]))\n   or isnotempty(tostring(customDimensions[\"tool_input\"]))\n   or isnotempty(tostring(customDimensions[\"tool_parameters\"]))\n   or isnotempty(tostring(customDimensions[\"user.email\"]))\n   or isnotempty(tostring(customDimensions[\"user.id\"]))\n   or isnotempty(tostring(customDimensions[\"user.account_uuid\"]))\n   or isnotempty(tostring(customDimensions[\"user.account_id\"]))\n   or isnotempty(tostring(customDimensions[\"gen_ai.input.messages\"]))\n   or isnotempty(tostring(customDimensions[\"gen_ai.output.messages\"]))\n   or isnotempty(tostring(customDimensions[\"gen_ai.system_instructions\"]))\n   or isnotempty(tostring(customDimensions[\"gen_ai.tool.call.arguments\"]))\n   or isnotempty(tostring(customDimensions[\"gen_ai.tool.call.result\"]))\n   or isnotempty(tostring(customDimensions[\"gen_ai.tool.definitions\"]))\n   or isnotempty(tostring(customDimensions[\"github.copilot.tool.parameters.command\"]))\n   or isnotempty(tostring(customDimensions[\"github.copilot.skill.content\"]))\n   or isnotempty(tostring(customDimensions[\"copilot_chat.user_request\"]))\n   or isnotempty(tostring(customDimensions[\"copilot_chat.reasoning_content\"]))\n   or isnotempty(tostring(customDimensions[\"copilot_chat.hook_input\"]))\n   or isnotempty(tostring(customDimensions[\"copilot_chat.hook_command\"]))\n| summarize leaked_rows = count()",
+        "size": 1,
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [],
+          "filter": false
+        }
+      }
+    }
+  ],
+  "isLocked": false,
+  "fallbackResourceIds": []
+}

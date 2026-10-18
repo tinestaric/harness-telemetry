@@ -1,0 +1,36 @@
+# Container App definition. Fill the <...> values; deploy with:
+#   az containerapp create -n ca-telemetry-collector -g $RG --yaml container-app.yaml
+# Paste the full text of the otel-collector-config.yaml you want (claude-code/, copilot/ or joint/) under collector-config (indented 10 spaces).
+location: westeurope
+properties:
+  environmentId: <resource id of cae-telemetry>
+  configuration:
+    ingress: {external: true, targetPort: 4318, transport: http}
+    secrets:
+      - name: ingest-token
+        value: <INGEST_TOKEN>
+      - name: salt
+        value: <SALT>
+      - name: ai-conn
+        value: "<APPLICATIONINSIGHTS_CONNECTION_STRING>"
+      - name: collector-config
+        value: |
+          <contents of otel-collector-config.yaml>
+  template:
+    containers:
+      - name: collector
+        image: otel/opentelemetry-collector-contrib:0.161.0
+        args: ["--config=/etc/otelcol/config.yaml"]
+        resources: {cpu: 0.5, memory: 1Gi}
+        env:
+          - {name: COLLECTOR_INGEST_TOKEN, secretRef: ingest-token}
+          - {name: PSEUDONYM_SALT, secretRef: salt}
+          - {name: APPLICATIONINSIGHTS_CONNECTION_STRING, secretRef: ai-conn}
+        volumeMounts:
+          - {volumeName: cfg, mountPath: /etc/otelcol}
+    volumes:
+      - name: cfg
+        storageType: Secret
+        secrets:
+          - {secretRef: collector-config, path: config.yaml}
+    scale: {minReplicas: 1, maxReplicas: 1}

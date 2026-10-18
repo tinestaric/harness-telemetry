@@ -1,0 +1,11 @@
+key,department
+# One row per line: key,department. Lines starting with # are ignored.
+# key = "project" (matches every repo in that project) or "project/repo" (overrides the project row).
+# Lower-case, URL-decoded. Azure DevOps: project/repo as in dev.azure.com/<org>/<project>/_git/<repo>.
+# GitHub: owner/repo. Replace the example rows with your own mapping.
+project alpha,Delivery (example)
+project bravo,Delivery (example)
+internal tools,R&D (example)
+support portal,Support (example)
+research lab,R&D (example)
+example-org/plugin-samples,R&D (example)
