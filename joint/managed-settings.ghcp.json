@@ -1,4 +1,13 @@
 {
+  "extraKnownMarketplaces": {
+    "sample-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "tinestaric/plugin-marketplace-sample"
+      },
+      "autoUpdate": true
+    }
+  },
   "telemetry": {
     "enabled": true,
     "endpoint": "https://REPLACE-WITH-HOSTED-COLLECTOR-URL",
