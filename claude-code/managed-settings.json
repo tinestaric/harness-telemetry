@@ -1,9 +1,9 @@
 {
   "extraKnownMarketplaces": {
-    "global-rnd": {
+    "sample-marketplace": {
       "source": {
         "source": "git",
-        "url": "https://example.com/your-org/plugin-marketplace.git"
+        "url": "https://github.com/tinestaric/plugin-marketplace-sample.git"
       },
       "autoUpdate": true
     }
